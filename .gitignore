@@ -1,0 +1,6 @@
+dist/
+__pycache__/
+*.pyc
+planner.json
+before-import.json
+QuestDay-*.json
