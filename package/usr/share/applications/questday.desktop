@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=QuestDay
+Comment=Игровой планер
+Exec=/usr/bin/questday
+Icon=questday
+Terminal=false
+Categories=Office;Calendar;

@@ -1,0 +1,9 @@
+Package: questday
+Version: 1.4.0
+Architecture: all
+Maintainer: QuestDay <questday@example.org>
+Section: utils
+Priority: optional
+Depends: python3 (>= 3.8), python3-gi, gir1.2-gtk-3.0, libgtk-3-0 | libgtk-3-0t64
+Description: QuestDay native GTK leisure planner
+ Offline desktop planner with daily quests, calendar, editor and XP.

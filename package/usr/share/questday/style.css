@@ -1,0 +1,20 @@
+window, dialog, .base {background:#0d0d1b;color:#faf8ff;font: 11pt Sans}
+.base label,dialog label{color:#f5f2ff}
+.top{background:#151525;border-bottom:1px solid #302d45;padding:15px 24px}
+button.q{background:#222238;border:1px solid #3b394f;color:#faf8ff;border-radius:12px;padding:10px 15px;box-shadow:none;text-shadow:none;font-weight:bold}
+button.q:hover{background:#353052;border-color:#9673dd}
+button.selected{background:#372858;border-color:#9968ff}
+button.primary{background:linear-gradient(110deg,#7145f0,#a34af8);border-color:#ad8aff}
+button.primary:hover{background:#9858ff}
+button.q:focus{outline-color:#aef6fe}
+button.q:disabled{opacity:0.5}
+.hero{background-color:#19132e;background-image:linear-gradient(to right,#19132f 0%,rgba(25,19,47,0.96) 32%,rgba(25,19,47,0.1) 65%),url("hero.jpg");background-size:cover;background-position:center 20%;border-radius:24px;border:1px solid #58497f;padding:32px}
+.card{background:#1b1b2e;border:1px solid #35334d;border-radius:16px;padding:16px}
+calendar{background:#19192c;color:#f5f0ff;font:13pt Sans;padding:7px;border-radius:14px}
+calendar:selected{background:#874ae7;color:white}
+calendar:indeterminate{color:#79748e}
+calendar.header,calendar.button{background:#30244e;color:white}
+dialog entry,dialog spinbutton,dialog textview text{background:#232238;color:#ffffff;border-color:#4d465f;caret-color:white}
+dialog entry selection{background:#7145f0}
+progressbar trough {min-height:8px; background:#393550; border:0; border-radius:8px}
+progressbar progress {min-height:8px; background:linear-gradient(to right,#9757ff,#6eeade);border:0;border-radius:8px}

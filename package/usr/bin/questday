@@ -1,0 +1,452 @@
+#!/usr/bin/python3 -I
+import os,json,time,random,tempfile,calendar
+from pathlib import Path
+from datetime import date,timedelta
+from urllib.parse import quote_plus
+import gi
+gi.require_version('Gtk','3.0')
+from gi.repository import Gtk as G,Gdk,GLib,Gio,Pango
+ROOT=Path(__file__).resolve().parents[1]/'share'/'questday'
+HOME=Path(GLib.get_user_data_dir())/'questday'
+DATA=HOME/'planner.json'
+CATS=['Игра','Поиск игр','YouTube','Творчество','История игр','Новости','Критический баф']
+ENERGY=['☾  Мало сил','☀  В норме','ϟ  Бодро']
+MONTH='января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split()
+WEEK='понедельник вторник среда четверг пятница суббота воскресенье'.split()
+def fmt(d):return f'{WEEK[d.weekday()]}, {d.day} {MONTH[d.month-1]} {d.year}'
+def clean(t):
+    if not isinstance(t,dict) or not str(t['t']).strip():raise ValueError('Нет названия')
+    z={k:str(t.get(k) or '')[:n] for k,n in [('t',85),('d',400),('q',350)]}
+    for k,default,low,high in [('e',1,0,2),('c',0,0,6),('m',15,1,480),('xp',10,1,1000)]:
+        z[k]=max(low,min(high,int(t.get(k,default))))
+    if t.get('id'):z['id']=int(t['id'])
+    if t.get('auto'):z['auto']=True
+    return z
+POOL=[[clean(dict(t,e=e,auto=True)) for t in a] for e,a in enumerate(json.loads((ROOT/'tasks.json').read_text()))]
+def write(path,data):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w',encoding='utf8',dir=path.parent,delete=False) as out:
+        json.dump(data,out,ensure_ascii=False,indent=1)
+    os.replace(out.name,path)
+class Model:
+    def __init__(self,x):
+        self.days={date.fromisoformat(k).isoformat():[clean(t) for t in a] for k,a in x['days'].items()}
+        self.own=[clean(t) for t in x.get('own',[])]
+        self.title=str(x.get("title",""))[:45]
+        self.manual=bool(x.get('manual'))
+        self.energy=min(2,max(0,int(x.get('energy',1))))
+        self.history=[]
+        for t in x['history']:
+            if not any(z.get('id')==int(t['id']) for z in self.days[t['k']]):raise ValueError('Повреждён журнал')
+            self.history.append(dict(clean(t),k=t['k']))
+    def save(self):write(DATA,vars(self))
+    def plan(self,d):
+        k=d.isoformat()
+        if k not in self.days:
+            a=[]
+            if not self.manual and d>=date.today():
+                pool=POOL[self.energy]
+                for i in range(3):a.append(pool[((d-date.today()).days*3+i)%len(pool)].copy())
+            self.days[k]=a
+        return self.days[k]
+    def toggle(self):
+        self.manual=not self.manual
+        for k,a in list(self.days.items()):
+            if k<date.today().isoformat():continue
+            if self.manual:self.days[k]=[t for t in a if not t.get('auto') or t.get('id')]
+            elif not a:del self.days[k]
+    def done(self,k,t):
+        if t.get('id'):
+            uid=t.pop('id')
+            self.history=[h for h in self.history if h['id']!=uid]
+        elif k<=date.today().isoformat():
+            t['id']=max(int(time.time()*1000),1+max((h['id'] for h in self.history),default=0))
+            self.history.insert(0,dict(t,k=k))
+    def swap(self,a,i,e):
+        pool=self.own+([] if self.manual else POOL[e])
+        valid=[z for z in pool if z['e']==e and not any(x['t']==z['t'] for x in a)]
+        if valid:
+            self.energy=e
+            a[i]=random.choice(valid).copy()
+            return True
+# Recompute rewards from the journal, so undo, import and repeat visits are safe.
+def progress(history, now=None):
+    now = now or date.today()
+    monday = now - timedelta(days=now.weekday())
+    weeks = {}
+    groups = [0] * len(CATS)
+    for h in history:
+        d = date.fromisoformat(h['k'])
+        w = d - timedelta(days=d.weekday())
+        weeks.setdefault(w, []).append(h)
+        groups[h['c']] += 1
+
+    def trials(rows):
+        return [
+            ('Три старта', len(rows), 3, 'задания'),
+            ('Смена жанра', len({x['c'] for x in rows}), 2, 'категории'),
+            ('В своём ритме', len({x['k'] for x in rows}), 3, 'разных дня'),
+        ]
+
+    weekly = trials(weeks.get(monday, []))
+    bonus = 20 * sum(n >= goal for rows in weeks.values()
+                     for _, n, goal, _ in trials(rows))
+    xp = sum(x['xp'] for x in history) + bonus
+    level = 1 + xp // 100
+    badges = [
+        ('Первый шаг', len(history), 1, 'Заверши первое задание'),
+        ('Коллекционер', len(history), 25, 'Заверши 25 заданий'),
+        ('Ветеран', len(history), 100, 'Заверши 100 заданий'),
+        ('На своей волне', len({x['k'] for x in history}), 7, 'Играй или отдыхай в 7 разных дней'),
+        ('Семь граней', sum(n > 0 for n in groups), 7, 'Попробуй все категории'),
+        ('Полный спектр', len({x['e'] for x in history}), 3, 'Испытай три режима энергии'),
+        ('Своя история', sum(not x.get('auto') for x in history), 5, 'Выполни пять своих заданий'),
+        ('Звёздный путь', xp, 500, 'Набери 500 XP'),
+    ]
+    for title, category, n in zip(
+            ['Игрок','Первооткрыватель','Зритель','Творец','Архивариус','Репортёр','Главный редактор'],
+            CATS, groups):
+        badges.append((title, n, 3, 'Три задания в категории «'+category+'»'))
+    titles = ['Новичок'] + [name for name, n, goal, _ in badges if n >= goal]
+    return xp, level, titles, badges, weekly, bonus
+
+def meter(parent, value, total):
+    bar = put(parent, G.ProgressBar())
+    bar.set_fraction(min(1.0, value / total))
+    return bar
+
+def style(w,s):
+    for name in s.split():w.get_style_context().add_class(name)
+    return w
+def box(vertical=False,gap=10,css=''):
+    return style(G.Box(orientation=G.Orientation.VERTICAL if vertical else G.Orientation.HORIZONTAL,spacing=gap),css)
+def put(p,w,grow=False):
+    p.pack_start(w,grow,grow,0)
+    return w
+def label(p,s,size=11,color='#f7f5ff',bold=False,grow=False,wrap=False):
+    w=G.Label(xalign=0)
+    w.set_markup('<span foreground="%s" size="%s" weight="%s">%s</span>'%(color,int(size*1024),'bold' if bold else 'normal',GLib.markup_escape_text(str(s))))
+    if wrap:
+        w.set_line_wrap(True);w.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR);w.set_max_width_chars(28);w.set_width_chars(10)
+    return put(p,w,grow)
+def button(p,text,fn,css='',grow=False):
+    b=style(G.Button(label=text),'q '+css)
+    b.connect('clicked',lambda *_:fn())
+    return put(p,b,grow)
+def picker(d):
+    w=G.Calendar()
+    w.select_month(d.month-1,d.year);w.select_day(d.day)
+    return w
+def picked(w):
+    y,m,n=w.get_date()
+    return date(y,m+1,min(n or 1,calendar.monthrange(y,m+1)[1]))
+def choose(items,index):
+    c=G.ComboBoxText()
+    for item in items:c.append_text(item)
+    c.set_active(index)
+    return c
+class App(G.Application):
+    def __init__(self):
+        super().__init__(application_id='io.questday.Planner')
+    def msg(self,text,ask=False):
+        w=G.MessageDialog(transient_for=self.win,modal=True,buttons=G.ButtonsType.YES_NO if ask else G.ButtonsType.OK,text=text)
+        r=w.run();w.destroy();return r==G.ResponseType.YES
+    def do_activate(self):
+        if self.get_windows():self.win.present();return
+        self.win=G.ApplicationWindow(application=self,title='QuestDay — Игровой планер')
+        self.win.set_icon_name('questday');self.win.set_default_size(1120,790)
+        css=G.CssProvider();css.load_from_path(str(ROOT/'style.css'))
+        G.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(),css,700)
+        try:self.m=Model(json.loads(DATA.read_text()) if DATA.exists() else dict(days={},history=[]))
+        except Exception as e:
+            self.msg('Не удалось прочитать данные. Файл сохранён без изменений.\n'+str(e));self.quit();return
+        self.notice="";self.stamp=date.today();self.d=self.stamp;self.tab=0;self.i=0
+        self.go(0,self.d)
+        GLib.timeout_add_seconds(30,self.tick)
+    def tick(self):
+        if date.today()!=self.stamp and not self.win.get_modal() and self.win.is_active():
+            previous=self.stamp
+            self.stamp=date.today()
+            if self.tab==0 and self.d==previous:self.go(0,self.stamp)
+            elif self.tab==4:self.draw()
+        return True
+    def go(self,tab,d=None):
+        self.tab=tab
+        if d:self.d=d
+        self.i=next((i for i,t in enumerate(self.m.days.get(self.d.isoformat(),[])) if 'id' not in t),0)
+        self.draw()
+    def draw(self):
+        if self.win.get_child():self.win.get_child().destroy()
+        root=box(True,0,'base');self.win.add(root)
+        row=put(root,box(css='top'))
+        put(row,G.Image.new_from_icon_name('questday',G.IconSize.DND))
+        label(row,'QuestDay',17,'#c4a4ff',True,True)
+        for i,name in enumerate(['Сегодня','Календарь','Журнал','Редактор']):
+            button(row,name,lambda j=i:self.go(j,date.today() if j==0 else None),'selected' if self.tab==i else '')
+        button(row,'★  %d XP'%progress(self.m.history)[0],lambda:self.go(4),'selected' if self.tab==4 else '')
+        sc=put(root,G.ScrolledWindow(),True)
+        p=box(True,16);p.set_border_width(28);sc.add(p)
+        if self.notice:
+            label(p,self.notice,11,'#81f1dc',True,wrap=True)
+            self.notice=''
+        if self.tab==4:self.trophies(p)
+        elif self.tab==1:
+            for n in range(7):self.m.plan(date.today()+timedelta(days=n))
+            self.month(p)
+        elif self.tab==2:self.log(p)
+        else:
+            a=self.m.plan(self.d)
+            self.i=max(0,min(self.i,len(a)-1))
+            if self.tab==0:self.home(p,a)
+            else:self.editor(p,a)
+        self.win.show_all()
+        try:self.m.save()
+        except OSError as e:self.msg('Не удалось сохранить изменения. '+str(e))
+    def focus(self,i):
+        self.i=i;self.tab=0;self.draw()
+    def finish(self,t):
+        old=progress(self.m.history)
+        self.m.done(self.d.isoformat(),t)
+        now=progress(self.m.history)
+        if now[0]>old[0]:
+            notes=[f'✓  +{now[0]-old[0]} XP']
+            if now[5]>old[5]:notes.append(f'в том числе +{now[5]-old[5]} за неделю')
+            if now[1]>old[1]:notes.append(f'Новый уровень {now[1]}!')
+            notes.extend('★ '+name for name in now[2] if name not in old[2])
+            self.notice='   ·   '.join(notes)
+        self.go(0)
+    def suggest(self,e):
+        if self.m.swap(self.m.plan(self.d),self.i,e):self.draw()
+        else:self.msg('Добавь ещё один шаблон с этим уровнем энергии.')
+    def home(self,p,a):
+        row=put(p,box())
+        head=put(row,box(True,3),True)
+        label(head,'Сегодня' if self.d==date.today() else 'План на день',22,bold=True)
+        label(head,fmt(self.d),11,'#bdb8d3')
+        t=a[self.i] if a else None
+        if t and 'id' not in t:
+            for j,name in enumerate(ENERGY):
+                b=button(row,name,lambda e=j:self.suggest(e),'selected' if t['e']==j else '')
+                b.set_valign(G.Align.CENTER)
+                if j==t['e']:b.set_sensitive(False)
+        self.status(p)
+        hero=put(p,box(True,0,'hero'));hero.set_size_request(-1,352)
+        grid=put(hero,box(),True);grid.set_homogeneous(True)
+        info=put(grid,box(True,17),True);info.set_valign(G.Align.CENTER)
+        put(grid,box(),True)
+        if t:
+            label(info,f"{CATS[t['c']]}    ·    {t['m']} мин    ✦  +{t['xp']} XP",11,'#ffdc87',True)
+            label(info,t['t'],25,bold=True,wrap=True)
+            if t['d']:label(info,t['d'],12,'#e1dbf4',wrap=True)
+            r=put(info,box())
+            if 'id' in t:button(r,'✓  Отменить выполнение',lambda:self.finish(t))
+            else:
+                if self.d<=date.today():button(r,'✓  Готово',lambda:self.finish(t),'primary')
+                button(r,'↻  Заменить',lambda:self.suggest(t['e']))
+                button(r,'Изменить',lambda:self.edit(t))
+            q=t['q']
+            if q:
+                url='https://www.xbox.com/xbox-game-pass/games' if q=='@' else q if q.startswith(('https://','http://')) else 'https://www.youtube.com/results?search_query='+quote_plus(q)
+                b=button(info,('Game Pass' if q=='@' else 'YouTube' if 'youtube.com/' in url else 'Открыть ссылку')+' ↗',lambda:G.show_uri_on_window(self.win,url,0))
+                b.set_halign(G.Align.START)
+        else:
+            label(info,'Свободный день',23,bold=True)
+            button(info,'＋  Своё задание',self.edit,'primary')
+        row=put(p,box());label(row,'План на день',16,bold=True,grow=True)
+        label(row,'Выполнено %d из %d  '%(sum('id'in x for x in a),len(a)),10,'#bdb8d3')
+        button(row,'⚄  Сюрприз',self.surprise)
+        button(row,'＋  Добавить',self.edit)
+        for j,x in enumerate(a):
+            if j%3==0:
+                row=put(p,box());row.set_homogeneous(True)
+            b=button(row,'',lambda i=j:self.focus(i),'selected' if self.i==j else '',True)
+            b.get_child().destroy() if b.get_child() else None
+            v=box(True,6);b.add(v)
+            label(v,('✓  ' if 'id' in x else '')+x['t'],11,bold=True,wrap=True)
+            label(v,CATS[x['c']]+'  ·  '+str(x['m'])+' мин',10,'#bca9ff')
+        label(p,'Задания можно пропускать. Время указано для ориентира.',10,'#ada7c8').set_xalign(.5)
+    def status(self, parent):
+        xp, level, titles, badges, weekly, bonus = progress(self.m.history)
+        title=self.m.title if self.m.title in titles else titles[-1]
+        head=put(parent,box())
+        label(head,f'Уровень {level}  •  {title}',11,'#ccacff',True)
+        track=put(head,box(True),True)
+        track.set_valign(G.Align.CENTER)
+        meter(track,xp%100,100)
+        label(head,f'Ещё {100-xp%100} XP',10,'#bdb8d3')
+        button(head,f'★  {len(titles)-1}/{len(badges)}',lambda:self.go(4),'selected')
+
+    def trophies(self,p):
+        xp, level, titles, badges, weekly, bonus = progress(self.m.history)
+        row=put(p,box())
+        label(row,'Мои награды',21,bold=True,grow=True)
+        label(row,'Титул',11,'#c7b1ff')
+        names=['Автовыбор']+titles
+        selector=put(row,choose(names,names.index(self.m.title) if self.m.title in names else 0))
+        def pick(w):
+            self.m.title=w.get_active_text() if w.get_active()>0 else ''
+            self.draw()
+        selector.connect('changed',pick)
+        self.status(p)
+        today=date.today()
+        start=today-timedelta(days=today.weekday())
+        end=start+timedelta(days=6)
+        label(p,'Испытания недели   '+start.strftime('%d.%m')+' — '+end.strftime('%d.%m'),15,bold=True)
+        label(p,f'За каждое +20 XP автоматически. За все недели получено {bonus} XP. Пропуски без штрафов.',10,'#beb6d9')
+        def cards(items,trials):
+            for i,(name,n,goal,detail) in enumerate(items):
+                if i%3==0:
+                    row=put(p,box())
+                    row.set_homogeneous(True)
+                col=put(row,box(True,8,'card'),True)
+                reached=n>=goal
+                label(col,('★  ' if reached else '◇  ')+name,12,'#ffda83' if reached else '#cdbafa',True,wrap=True)
+                text=(str(goal)+' '+detail+'  ·  +20 XP') if trials else detail
+                label(col,text,10,'#d7cfea',grow=True,wrap=True)
+                meter(col,n,goal)
+                label(col,('✓  Получено' if trials else '✓  Титул открыт') if reached else f'{n} / {goal}',10,'#7bf3d5' if reached else '#aca5c4')
+        cards(weekly,True)
+        label(p,'Коллекция достижений',15,bold=True)
+        cards(badges,False)
+
+    def surprise(self):
+        a=self.m.plan(self.d)
+        pool=self.m.own+([] if self.m.manual else sum(POOL,[]))
+        available=[t for t in pool if not any(t['t']==other['t'] for other in a)]
+        if not available:
+            self.msg('Нет новых вариантов. Добавь свой шаблон в редакторе.')
+            return
+        a.append(random.choice(available).copy())
+        self.focus(len(a)-1)
+
+    def month(self,p):
+        r=put(p,box());label(r,'Календарь',20,bold=True,grow=True)
+        button(r,'К сегодняшней дате',lambda:self.go(1,date.today()))
+        row=put(p,box(gap=18))
+        left=put(row,box(True,14,'card'))
+        cal=put(left,picker(self.d))
+        cal.set_size_request(370,300)
+        label(left,'Жирным отмечены дни с заданиями.',10,'#c7b1ff')
+        right=put(row,box(True,12),True)
+        def refresh(w):
+            self.d=picked(w)
+            w.clear_marks()
+            for k,items in self.m.days.items():
+                if items and k[:7]==self.d.isoformat()[:7]:w.mark_day(int(k[-2:]))
+            for child in right.get_children():child.destroy()
+            label(right,fmt(self.d),14,bold=True)
+            a=self.m.days.get(self.d.isoformat(),[])
+            if not a:label(right,'Свободный день')
+            for i,t in enumerate(a):
+                b=button(right,('✓  ' if t.get('id') else '')+t['t'],lambda j=i:self.focus(j))
+                b.get_child().set_max_width_chars(32)
+                b.get_child().set_line_wrap(True)
+                b.get_child().set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            r=put(right,box())
+            button(r,'＋ Задание',self.edit,'primary');button(r,'Редактор',lambda:self.go(3))
+            right.show_all()
+        cal.connect('day-selected',refresh);cal.connect('month-changed',refresh);refresh(cal)
+    def log(self,p):
+        label(p,'Журнал',21,bold=True)
+        label(p,'Выполнено заданий — '+str(len(self.m.history)))
+        def undo(h):
+            t=next(t for t in self.m.days[h['k']] if t.get('id')==h['id'])
+            self.m.done(h['k'],t);self.draw()
+        for h in self.m.history:
+            r=put(p,box(css='card'));v=put(r,box(True),True)
+            label(v,fmt(date.fromisoformat(h['k']))+'    ✦  +%d XP'%h['xp'],10,'#e1bdff')
+            label(v,h['t'],12,bold=True,wrap=True)
+            button(r,'Отменить',lambda x=h:undo(x))
+    def toggle(self):
+        if not self.m.manual and not self.msg('Убрать невыполненные автоматические задания на сегодня и будущие дни? Свои задания и опыт сохранятся.',True):return
+        self.m.toggle();self.go(3)
+    def editor(self,p,a):
+        r=put(p,box());label(r,'Редактор',21,bold=True,grow=True)
+        button(r,'Импорт',lambda:self.transfer(False));button(r,'Экспорт',lambda:self.transfer(True))
+        button(r,'＋ Задание',self.edit,'primary')
+        r=put(p,box())
+        button(r,'‹',lambda:self.go(3,self.d-timedelta(days=1)))
+        button(r,fmt(self.d),lambda:self.go(1))
+        button(r,'›',lambda:self.go(3,self.d+timedelta(days=1)))
+        button(r,'✓ Только свои' if self.m.manual else 'Только свои',self.toggle,'selected' if self.m.manual else '')
+        if not a:label(p,'На этот день заданий нет.')
+        def move(i,j):
+            a[i],a[j]=a[j],a[i];self.draw()
+        def delete(arr,i):
+            if self.msg('Удалить «'+arr[i]['t']+'»?',True):arr.pop(i);self.draw()
+        for lib,arr in [(False,a),(True,self.m.own)]:
+            if lib:
+                r=put(p,box());label(r,'Мои шаблоны',16,bold=True,grow=True)
+                button(r,'＋ Шаблон',lambda:self.edit(lib=True))
+            for i,t in enumerate(arr):
+                r=put(p,box(css='card'));v=put(r,box(True,5),True)
+                label(v,t['t'],12,bold=True,wrap=True)
+                label(v,f"{CATS[t['c']]}  ·  {ENERGY[t['e']]}  ·  {t['m']} мин  ·  {t['xp']} XP",10,'#c8b7ef',wrap=True)
+                if lib:button(r,'В план',lambda x=t:self.edit(preset=x),'primary')
+                else:
+                    if i:button(r,'↑',lambda j=i:move(j,j-1))
+                    if i+1<len(a):button(r,'↓',lambda j=i:move(j,j+1))
+                if 'id'in t:button(r,'Отменить выполнение',lambda x=t:self.finish(x))
+                else:
+                    button(r,'Изменить',lambda x=t,l=lib:self.edit(x,l))
+                    button(r,'Удалить',lambda ar=arr,j=i:delete(ar,j))
+    def edit(self,old=None,lib=False,preset=None):
+        t=old or preset or dict(t='',d='',q='',e=self.m.energy,c=0,m=15,xp=10)
+        w=G.Dialog(title='Шаблон' if lib else 'Задание',transient_for=self.win,modal=True)
+        w.add_button('Отмена',G.ResponseType.CANCEL);ok=w.add_button('Сохранить',G.ResponseType.OK)
+        w.set_default_size(710 if not lib else 430,470)
+        r=put(w.get_content_area(),box(gap=18),True);r.set_border_width(18)
+        v=put(r,box(True,7),True)
+        label(v,'Название');name=put(v,G.Entry());name.set_max_length(85);name.set_text(t['t'])
+        label(v,'Описание')
+        sc=put(v,G.ScrolledWindow(),True);sc.set_size_request(300,85)
+        desc=G.TextView();desc.set_wrap_mode(G.WrapMode.WORD_CHAR);sc.add(desc);buf=desc.get_buffer();buf.set_text(t['d'])
+        combo=put(v,box());cat=put(combo,choose(CATS,t['c']),True);en=put(combo,choose(ENERGY,t['e']),True)
+        line=put(v,box());label(line,'Минуты');mins=put(line,G.SpinButton.new_with_range(1,480,1));mins.set_value(t['m'])
+        label(line,'XP');xp=put(line,G.SpinButton.new_with_range(1,1000,1));xp.set_value(t['xp'])
+        label(v,'Ссылка или запрос YouTube')
+        q=put(v,G.Entry());q.set_max_length(350);q.set_text(t['q'])
+        if not lib:
+            col=put(r,box(True));label(col,'Дата выполнения')
+            cal=put(col,picker(self.d))
+            keep=put(col,G.CheckButton.new_with_label('Сохранить копию в шаблонах'))
+        def check(*args):ok.set_sensitive(bool(name.get_text().strip()) and buf.get_char_count()<=400)
+        name.connect('changed',check);buf.connect('changed',check);check()
+        desc.set_tooltip_text('До 400 символов')
+        w.show_all()
+        if w.run()!=G.ResponseType.OK:w.destroy();return
+        z=clean(dict(t=name.get_text().strip(),d=buf.get_text(*buf.get_bounds(),True),q=q.get_text().strip(),e=en.get_active(),c=cat.get_active(),m=mins.get_value_as_int(),xp=xp.get_value_as_int()))
+        target=self.d if lib else picked(cal)
+        if not lib and keep.get_active():self.m.own.append(z.copy())
+        w.destroy()
+        arr=self.m.own if lib else self.m.days.setdefault(self.d.isoformat(),[])
+        if old is not None:
+            j=next(j for j,x in enumerate(arr) if x is old)
+            if target==self.d:arr[j]=z;self.draw();return
+            arr.pop(j)
+        if lib:self.m.own.append(z)
+        else:
+            self.d=target
+            targetarr=self.m.days.setdefault(target.isoformat(),[])
+            self.i=len(targetarr);targetarr.append(z)
+        self.draw()
+    def transfer(self,export):
+        dlg=G.FileChooserDialog(title='Копия QuestDay',transient_for=self.win,action=G.FileChooserAction.SAVE if export else G.FileChooserAction.OPEN)
+        dlg.add_button('Отмена',G.ResponseType.CANCEL);dlg.add_button('Сохранить' if export else 'Открыть',G.ResponseType.OK)
+        if export:
+            dlg.set_current_name('QuestDay-'+date.today().isoformat()+'.json');dlg.set_do_overwrite_confirmation(True)
+        path=dlg.get_filename() if dlg.run()==G.ResponseType.OK else None
+        dlg.destroy()
+        if not path:return
+        try:
+            if export:write(Path(path),vars(self.m))
+            else:
+                new=Model(json.loads(Path(path).read_text(encoding='utf8')))
+                if self.msg('Заменить текущие задания и журнал данными из этой копии?',True):
+                    write(HOME/'before-import.json',vars(self.m))
+                    self.m=new;self.go(0,date.today())
+        except Exception as e:self.msg('Не удалось обработать файл. '+str(e))
+if __name__=='__main__':
+    GLib.set_prgname('questday')
+    GLib.set_application_name('QuestDay')
+    raise SystemExit(App().run(None))
