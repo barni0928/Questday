@@ -9,7 +9,7 @@ from gi.repository import Gtk as G,Gdk,GLib,Gio,Pango
 ROOT=Path(__file__).resolve().parents[1]/'share'/'questday'
 HOME=Path(GLib.get_user_data_dir())/'questday'
 DATA=HOME/'planner.json'
-CATS=['Игра','Поиск игр','YouTube','Творчество','История игр','Новости','Критический баф']
+CATS=['Игра','Поиск игр','YouTube','Творчество','История игр','Новости','Создание контента']
 ENERGY=['☾  Мало сил','☀  В норме','ϟ  Бодро']
 MONTH='января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split()
 WEEK='понедельник вторник среда четверг пятница суббота воскресенье'.split()
@@ -28,11 +28,51 @@ def write(path,data):
     with tempfile.NamedTemporaryFile(mode='w',encoding='utf8',dir=path.parent,delete=False) as out:
         json.dump(data,out,ensure_ascii=False,indent=1)
     os.replace(out.name,path)
+METRICS=['Задания','Разные дни','Разные категории','Режимы энергии','Свои задания','Всего XP','Задания категории','Задания с названием']
+def default_badges():
+    records=[
+        ('Первый шаг',0,1,'Выполни первое задание'),
+        ('Коллекционер',0,25,'Выполни 25 заданий'),
+        ('Ветеран',0,100,'Выполни 100 заданий'),
+        ('На своей волне',1,7,'Семь разных дней с выполненными заданиями'),
+        ('Семь граней',2,7,'Попробуй все категории'),
+        ('Полный спектр',3,3,'Испытай три режима энергии'),
+        ('Своя история',4,5,'Выполни пять своих заданий'),
+        ('Звёздный путь',5,500,'Набери 500 XP'),
+    ]
+    out=[dict(name=n,rule=r,target=t,detail=d,category=0,query='') for n,r,t,d in records]
+    for c,n in enumerate(['Игрок','Первооткрыватель','Зритель','Творец','Архивариус','Репортёр','Автор контента']):
+        out.append(dict(name=n,rule=6,target=3,detail='Три задания в категории «'+CATS[c]+'»',category=c,query=''))
+    return out
+
+def clean_badge(b):
+    name=str(b['name']).strip()[:45]
+    if not name or name=='Новичок' or name=='Автовыбор':raise ValueError('Недопустимое название достижения')
+    rule=max(0,min(len(METRICS)-1,int(b['rule'])))
+    target=max(1,min(1000000,int(b['target'])))
+    category=max(0,min(len(CATS)-1,int(b.get('category',0))))
+    query=str(b.get('query','')).strip()[:85]
+    if rule==7 and not query:raise ValueError('Укажи название задания')
+    return dict(name=name,rule=rule,target=target,category=category,query=query,detail=str(b.get('detail',''))[:180])
+
+def calc_badge(b,history,xp,groups):
+    r=b['rule']
+    values=[len(history),len({x['k'] for x in history}),sum(n>0 for n in groups),len({x['e'] for x in history}),sum(not x.get('auto') for x in history),xp,groups[b['category']],sum(b['query'].casefold() in x['t'].casefold() for x in history)]
+    return values[r]
+def rule_detail(b):
+    r=b['rule'];name=METRICS[r]
+    if r==6:name+=' «'+CATS[b['category']]+'»'
+    if r==7:name+=' «'+b['query']+'»'
+    return name+' · '+str(b['target'])
+
 class Model:
     def __init__(self,x):
         self.days={date.fromisoformat(k).isoformat():[clean(t) for t in a] for k,a in x['days'].items()}
         self.own=[clean(t) for t in x.get('own',[])]
         self.title=str(x.get("title",""))[:45]
+        self.badges=[clean_badge(b) for b in x.get("badges",default_badges())]
+        if len({b["name"].casefold() for b in self.badges})!=len(self.badges):raise ValueError("Повтор названия достижения")
+        if self.title=="Главный редактор":self.title="Автор контента"
         self.manual=bool(x.get('manual'))
         self.energy=min(2,max(0,int(x.get('energy',1))))
         self.history=[]
@@ -70,7 +110,7 @@ class Model:
             a[i]=random.choice(valid).copy()
             return True
 # Recompute rewards from the journal, so undo, import and repeat visits are safe.
-def progress(history, now=None):
+def progress(history, now=None, definitions=None):
     now = now or date.today()
     monday = now - timedelta(days=now.weekday())
     weeks = {}
@@ -93,20 +133,7 @@ def progress(history, now=None):
                      for _, n, goal, _ in trials(rows))
     xp = sum(x['xp'] for x in history) + bonus
     level = 1 + xp // 100
-    badges = [
-        ('Первый шаг', len(history), 1, 'Заверши первое задание'),
-        ('Коллекционер', len(history), 25, 'Заверши 25 заданий'),
-        ('Ветеран', len(history), 100, 'Заверши 100 заданий'),
-        ('На своей волне', len({x['k'] for x in history}), 7, 'Играй или отдыхай в 7 разных дней'),
-        ('Семь граней', sum(n > 0 for n in groups), 7, 'Попробуй все категории'),
-        ('Полный спектр', len({x['e'] for x in history}), 3, 'Испытай три режима энергии'),
-        ('Своя история', sum(not x.get('auto') for x in history), 5, 'Выполни пять своих заданий'),
-        ('Звёздный путь', xp, 500, 'Набери 500 XP'),
-    ]
-    for title, category, n in zip(
-            ['Игрок','Первооткрыватель','Зритель','Творец','Архивариус','Репортёр','Главный редактор'],
-            CATS, groups):
-        badges.append((title, n, 3, 'Три задания в категории «'+category+'»'))
+    badges = [(b['name'],calc_badge(b,history,xp,groups),b['target'],b['detail'] or rule_detail(b)) for b in (default_badges() if definitions is None else definitions)]
     titles = ['Новичок'] + [name for name, n, goal, _ in badges if n >= goal]
     return xp, level, titles, badges, weekly, bonus
 
@@ -183,13 +210,14 @@ class App(G.Application):
         label(row,'QuestDay',17,'#c4a4ff',True,True)
         for i,name in enumerate(['Сегодня','Календарь','Журнал','Редактор']):
             button(row,name,lambda j=i:self.go(j,date.today() if j==0 else None),'selected' if self.tab==i else '')
-        button(row,'★  %d XP'%progress(self.m.history)[0],lambda:self.go(4),'selected' if self.tab==4 else '')
+        button(row,'★  %d XP'%progress(self.m.history, definitions=self.m.badges)[0],lambda:self.go(4),'selected' if self.tab in (4,5) else '')
         sc=put(root,G.ScrolledWindow(),True)
         p=box(True,16);p.set_border_width(28);sc.add(p)
         if self.notice:
             label(p,self.notice,11,'#81f1dc',True,wrap=True)
             self.notice=''
-        if self.tab==4:self.trophies(p)
+        if self.tab==5:self.badge_editor(p)
+        elif self.tab==4:self.trophies(p)
         elif self.tab==1:
             for n in range(7):self.m.plan(date.today()+timedelta(days=n))
             self.month(p)
@@ -205,9 +233,9 @@ class App(G.Application):
     def focus(self,i):
         self.i=i;self.tab=0;self.draw()
     def finish(self,t):
-        old=progress(self.m.history)
+        old=progress(self.m.history, definitions=self.m.badges)
         self.m.done(self.d.isoformat(),t)
-        now=progress(self.m.history)
+        now=progress(self.m.history, definitions=self.m.badges)
         if now[0]>old[0]:
             notes=[f'✓  +{now[0]-old[0]} XP']
             if now[5]>old[5]:notes.append(f'в том числе +{now[5]-old[5]} за неделю')
@@ -266,7 +294,7 @@ class App(G.Application):
             label(v,CATS[x['c']]+'  ·  '+str(x['m'])+' мин',10,'#bca9ff')
         label(p,'Задания можно пропускать. Время указано для ориентира.',10,'#ada7c8').set_xalign(.5)
     def status(self, parent):
-        xp, level, titles, badges, weekly, bonus = progress(self.m.history)
+        xp, level, titles, badges, weekly, bonus = progress(self.m.history, definitions=self.m.badges)
         title=self.m.title if self.m.title in titles else titles[-1]
         head=put(parent,box())
         label(head,f'Уровень {level}  •  {title}',11,'#ccacff',True)
@@ -277,9 +305,10 @@ class App(G.Application):
         button(head,f'★  {len(titles)-1}/{len(badges)}',lambda:self.go(4),'selected')
 
     def trophies(self,p):
-        xp, level, titles, badges, weekly, bonus = progress(self.m.history)
+        xp, level, titles, badges, weekly, bonus = progress(self.m.history, definitions=self.m.badges)
         row=put(p,box())
         label(row,'Мои награды',21,bold=True,grow=True)
+        button(row,'Редактор достижений',lambda:self.go(5))
         label(row,'Титул',11,'#c7b1ff')
         names=['Автовыбор']+titles
         selector=put(row,choose(names,names.index(self.m.title) if self.m.title in names else 0))
@@ -308,6 +337,64 @@ class App(G.Application):
         cards(weekly,True)
         label(p,'Коллекция достижений',15,bold=True)
         cards(badges,False)
+
+    def badge_editor(self,p):
+        row=put(p,box());label(row,'Редактор достижений',20,bold=True,grow=True)
+        button(row,'Назад',lambda:self.go(4))
+        button(row,'＋ Достижение',lambda:self.edit_badge(),'primary')
+        label(p,'Достижения открывают титулы. Условия проверяются по журналу автоматически.',11,'#beb6d9',wrap=True)
+        def reset():
+            if self.msg('Заменить все достижения стандартными? Журнал и XP сохранятся.',True):
+                self.m.badges=default_badges();self.draw()
+        button(p,'Восстановить стандартные достижения',reset)
+        def delete(i):
+            if self.msg('Удалить достижение «'+self.m.badges[i]['name']+'»?',True):
+                self.m.badges.pop(i);self.draw()
+        for i,b in enumerate(self.m.badges):
+            row=put(p,box(css='card'))
+            col=put(row,box(True,6),True)
+            label(col,b['name'],13,bold=True,wrap=True)
+            label(col,rule_detail(b),10,'#c7b1ff',wrap=True)
+            if b['detail']:label(col,b['detail'],10,wrap=True)
+            button(row,'Изменить',lambda j=i:self.edit_badge(j))
+            button(row,'Удалить',lambda j=i:delete(j))
+        if not self.m.badges:label(p,'Список пуст. Создай своё первое достижение.')
+    def edit_badge(self,i=None):
+        b=self.m.badges[i] if i is not None else dict(name='',rule=0,target=5,category=0,query='',detail='')
+        w=G.Dialog(title='Достижение',transient_for=self.win,modal=True)
+        w.set_default_size(480,-1)
+        w.add_button('Отмена',G.ResponseType.CANCEL);ok=w.add_button('Сохранить',G.ResponseType.OK)
+        p=put(w.get_content_area(),box(True,8),True);p.set_border_width(18)
+        def entry(text,value,maxlen):
+            label(p,text);v=put(p,G.Entry());v.set_max_length(maxlen);v.set_text(value);return v
+        name=entry('Название и титул',b['name'],45)
+        detail=entry('Описание',b['detail'],180)
+        label(p,'Условие открытия')
+        rule=put(p,choose(METRICS,b['rule']))
+        label(p,'Категория (для условия «Задания категории»)')
+        cat=put(p,choose(CATS,b['category']))
+        query=entry('Часть названия задания (для последнего условия)',b['query'],85)
+        label(p,'Цель')
+        target=put(p,G.SpinButton.new_with_range(1,1000000,1));target.set_value(b['target'])
+        error=label(p,'',10,'#ffb3cb',wrap=True)
+        def changed(*args):
+            r=rule.get_active();cat.set_sensitive(r==6);query.set_sensitive(r==7)
+            n=name.get_text().strip()
+            duplicate=any(x['name'].casefold()==n.casefold() for j,x in enumerate(self.m.badges) if i!=j)
+            reason='Такое название уже есть' if duplicate else 'Введи название' if not n or n in ('Новичок','Автовыбор') else 'Укажи часть названия задания' if r==7 and not query.get_text().strip() else ''
+            limit={2:len(CATS),3:len(ENERGY)}.get(r,1000000)
+            target.set_range(1,limit)
+            error.set_text(reason);ok.set_sensitive(not reason)
+        name.connect('changed',changed);rule.connect('changed',changed);query.connect('changed',changed);changed()
+        w.show_all()
+        if w.run()==G.ResponseType.OK:
+            z=clean_badge(dict(name=name.get_text(),detail=detail.get_text(),rule=rule.get_active(),category=cat.get_active(),query=query.get_text(),target=target.get_value_as_int()))
+            if i is None:self.m.badges.append(z)
+            else:
+                if self.m.title==b['name']:self.m.title=z['name']
+                self.m.badges[i]=z
+            w.destroy();self.draw()
+        else:w.destroy()
 
     def surprise(self):
         a=self.m.plan(self.d)

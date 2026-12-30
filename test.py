@@ -31,11 +31,18 @@ with tempfile.TemporaryDirectory() as work:
     assert progress(m.history,week)==a
     nextweek=progress(m.history,week+timedelta(days=1))
     assert nextweek[0]==125 and all(n==0 for _,n,_g,_d in nextweek[4])
-    m.title='Первый шаг'
+    m.badges = [q['clean_badge'](dict(name='Мой титул',rule=6,target=1,category=1,detail=''))]
+    assert 'Мой титул' in progress(m.history,week,m.badges)[2]
+    m.badges[0]['target']=2
+    assert 'Мой титул' not in progress(m.history,week,m.badges)[2]
+    m.badges[0].update(rule=7,query='Тест',target=4)
+    assert 'Мой титул' in progress(m.history,week,m.badges)[2]
+    assert progress(m.history,week,[])[2]==['Новичок']
+    m.title='Мой титул'
     m.save()
     assert Path(work) in q["DATA"].parents
     restored=Model(json.loads(q['DATA'].read_text()))
-    assert restored.title==m.title and progress(restored.history,week)==a
+    assert restored.title==m.title and restored.badges==m.badges and progress(restored.history,week)==a
     assert len(m.plan(date.today()))==3
     m.toggle()
     assert not m.plan(date.today())
