@@ -1,9 +1,9 @@
 # QuestDay
 
-[**Скачать QuestDay 1.5 для Linux Mint (.deb)**](https://github.com/barni0928/Questday/raw/refs/heads/main/downloads/questday_1.5.0_all.deb) · [Установщик в ZIP](https://github.com/barni0928/Questday/raw/refs/heads/main/downloads/questday_1.5.0_deb.zip) · [Контрольные суммы](downloads/SHA256SUMS)
+[**Скачать QuestDay 1.5 для Linux Mint (.deb)**](https://github.com/barni0928/Questday/raw/refs/heads/main/downloads/questday_1.5.0_all.deb) · [**Скачать для Fedora (.rpm)**](https://github.com/barni0928/Questday/raw/refs/heads/main/downloads/questday-1.5.0-1.noarch.rpm) · [Установщик в ZIP](https://github.com/barni0928/Questday/raw/refs/heads/main/downloads/questday_1.5.0_deb.zip) · [Контрольные суммы](downloads/SHA256SUMS)
 Релиз и история версий — [GitHub Releases](https://github.com/barni0928/Questday/releases).
 
-Игровой планер на русском для Linux Mint. Нативное приложение на Python и GTK 3 работает локально. Интернет нужен только для перехода по ссылкам из заданий.
+Игровой планер на русском для Linux Mint и Fedora. Нативное приложение на Python и GTK 3 работает локально. Интернет нужен только для перехода по ссылкам из заданий.
 
 ![Иллюстрация QuestDay](package/usr/share/questday/hero.jpg)
 
@@ -13,6 +13,12 @@
 
 ```sh
 sudo apt install ./questday_1.5.0_all.deb
+```
+
+На Fedora скачайте RPM и выполните
+
+```sh
+sudo dnf install ./questday-1.5.0-1.noarch.rpm
 ```
 
 Запуск через меню приложений или командой `questday`. Версия 1.5 читает локальные данные предыдущих версий. Для переноса из браузерной версии сохраните копию JSON и откройте «Редактор» → «Импорт».
@@ -39,5 +45,14 @@ sh build.sh
 ```
 
 Сборка проверяет файл меню, выполняет тесты модели на временных данных и создаёт DEB в `dist/`. Для запуска из исходников используйте `/usr/bin/python3 -I package/usr/bin/questday`.
+
+На Fedora для сборки RPM из исходников
+
+```sh
+sudo dnf install rpm-build python3-gobject gtk3 desktop-file-utils
+./build-rpm.sh
+```
+
+Готовый RPM появится в `dist/`. Пакет не зависит от архитектуры процессора.
 
 Иллюстрация создана с помощью генеративной модели для QuestDay.
