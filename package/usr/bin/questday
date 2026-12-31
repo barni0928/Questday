@@ -20,6 +20,7 @@ def clean(t):
     for k,default,low,high in [('e',1,0,2),('c',0,0,6),('m',15,1,480),('xp',10,1,1000)]:
         z[k]=max(low,min(high,int(t.get(k,default))))
     if t.get('id'):z['id']=int(t['id'])
+    if t.get('first_step'):z['first_step']=True
     if t.get('auto'):z['auto']=True
     return z
 POOL=[[clean(dict(t,e=e,auto=True)) for t in a] for e,a in enumerate(json.loads((ROOT/'tasks.json').read_text()))]
@@ -68,6 +69,8 @@ def rule_detail(b):
 class Model:
     def __init__(self,x):
         self.days={date.fromisoformat(k).isoformat():[clean(t) for t in a] for k,a in x['days'].items()}
+        self.game=str(x.get('game','')).strip()[:60]
+        self.hint=str(x.get('hint','')).strip()[:150]
         self.own=[clean(t) for t in x.get('own',[])]
         self.title=str(x.get("title",""))[:45]
         self.badges=[clean_badge(b) for b in x.get("badges",default_badges())]
@@ -99,9 +102,24 @@ class Model:
         if t.get('id'):
             uid=t.pop('id')
             self.history=[h for h in self.history if h['id']!=uid]
+            if t.get('first_step'):self.days[k].remove(t)
         elif k<=date.today().isoformat():
             t['id']=max(int(time.time()*1000),1+max((h['id'] for h in self.history),default=0))
             self.history.insert(0,dict(t,k=k))
+    def first_today(self):
+        return next((t for t in self.plan(date.today()) if t.get('first_step')),None)
+    def record_start(self):
+        d=date.today()
+        t=self.first_today()
+        if t and t.get('id'):return None
+        if t is None:
+            t={}
+            self.plan(d).append(t)
+        t.update(clean(dict(t='Первый шаг'+(' · '+self.game if self.game else ''),
+                            d='Запустить игру и дойти до меню.',first_step=True,
+                            c=0,e=0,m=1,xp=5,auto=True)))
+        self.done(d.isoformat(),t)
+        return t
     def swap(self,a,i,e):
         pool=self.own+([] if self.manual else POOL[e])
         valid=[z for z in pool if z['e']==e and not any(x['t']==z['t'] for x in a)]
@@ -216,7 +234,8 @@ class App(G.Application):
         if self.notice:
             label(p,self.notice,11,'#81f1dc',True,wrap=True)
             self.notice=''
-        if self.tab==5:self.badge_editor(p)
+        if self.tab==6:self.start_screen(p)
+        elif self.tab==5:self.badge_editor(p)
         elif self.tab==4:self.trophies(p)
         elif self.tab==1:
             for n in range(7):self.m.plan(date.today()+timedelta(days=n))
@@ -246,11 +265,56 @@ class App(G.Application):
     def suggest(self,e):
         if self.m.swap(self.m.plan(self.d),self.i,e):self.draw()
         else:self.msg('Добавь ещё один шаблон с этим уровнем энергии.')
+    def start_screen(self,p):
+        t=self.m.first_today()
+        done=bool(t and t.get('id'))
+        hero=put(p,box(True,0,'hero'));hero.set_size_request(-1,425)
+        grid=put(hero,box(),True);grid.set_homogeneous(True)
+        info=put(grid,box(True,18),True);info.set_valign(G.Align.CENTER)
+        put(grid,box(),True)
+        label(info,'✓  Первый шаг сделан' if done else 'ПЕРВЫЙ ШАГ    ✦  +5 XP',12,'#ffdc87',True)
+        label(info,self.m.game or 'Последняя игра',24,bold=True,wrap=True)
+        if not done:
+            label(info,'Открой игру и дойди до главного меню.' if self.m.game else 'Открой последнюю игру из недавних и дойди до меню.',15,bold=True,wrap=True)
+        label(info,'На этом можно остановиться.' if not done else 'Если хочется продолжить, загрузи сохранение или начни один раунд. Можно и закончить здесь.',12,'#e1dbf4',wrap=True)
+        if self.m.hint:label(info,'На заметку  ·  '+self.m.hint,12,'#81f1dc',wrap=True)
+        if not done:button(info,'✓  Я в меню',self.confirm_start,'primary')
+        else:button(info,'Записать, с чего продолжить',self.pin_game,'primary')
+        row=put(p,box())
+        button(row,'←  К плану',lambda:self.go(0,date.today()))
+        button(row,'Изменить игру' if self.m.game else 'Закрепить игру',self.pin_game)
+        if done:button(row,'Отменить отметку',lambda:self.finish(t))
+    def confirm_start(self):
+        old=progress(self.m.history, definitions=self.m.badges)
+        if self.m.record_start():
+            new=progress(self.m.history, definitions=self.m.badges)
+            self.notice='✓  +%d XP'%(new[0]-old[0])
+        self.go(6,date.today())
+    def pin_game(self):
+        w=G.Dialog(title='Моя игра',transient_for=self.win,modal=True)
+        w.add_button('Отмена',G.ResponseType.CANCEL)
+        w.add_button('Сохранить',G.ResponseType.OK)
+        w.set_default_size(490,-1)
+        v=put(w.get_content_area(),box(True),True);v.set_border_width(20)
+        label(v,'Игра')
+        name=put(v,G.Entry());name.set_max_length(60);name.set_text(self.m.game)
+        name.set_placeholder_text('Оставь пустым для последней игры')
+        label(v,'С чего продолжить в следующий раз?')
+        hint=put(v,G.Entry());hint.set_max_length(150);hint.set_text(self.m.hint)
+        hint.set_placeholder_text('Например, доехать до гаража')
+        w.show_all()
+        if w.run()==G.ResponseType.OK:
+            self.m.game=name.get_text().strip()
+            self.m.hint=hint.get_text().strip()
+        w.destroy();self.draw()
     def home(self,p,a):
         row=put(p,box())
         head=put(row,box(True,3),True)
         label(head,'Сегодня' if self.d==date.today() else 'План на день',22,bold=True)
         label(head,fmt(self.d),11,'#bdb8d3')
+        if self.d==date.today():
+            b=button(row,'▶  Начать игру',lambda:self.go(6,date.today()),'primary')
+            b.set_valign(G.Align.CENTER)
         t=a[self.i] if a else None
         if t and 'id' not in t:
             for j,name in enumerate(ENERGY):

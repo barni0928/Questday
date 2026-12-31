@@ -47,3 +47,17 @@ with tempfile.TemporaryDirectory() as work:
     m.toggle()
     assert not m.plan(date.today())
     print('PASS: GTK resources, calendar, migration, XP, badges, undo, weekly rollover and persistence')
+    fresh=Model(dict(days={},history=[],manual=True))
+    assert not fresh.first_today() and not fresh.plan(date.today())
+    fresh.game='Моя игра'
+    fresh.hint='Зайти в гараж'
+    first=fresh.record_start()
+    assert first['xp']==5 and not fresh.record_start() and len(fresh.history)==1
+    fresh.save()
+    again=Model(json.loads(q['DATA'].read_text()))
+    assert again.game==fresh.game and again.hint==fresh.hint
+    assert again.first_today()['id']==first['id'] and not again.record_start()
+    again.done(date.today().isoformat(),again.first_today())
+    assert not again.history and not again.plan(date.today())
+    assert again.record_start()['xp']==5
+    print('PASS: first step, persistence, duplicate protection and undo')

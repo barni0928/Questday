@@ -1,5 +1,5 @@
 Name:           questday
-Version:        1.5.0
+Version:        1.6.0
 Release:        1
 Summary:        Native GTK leisure planner with quests and rewards
 # The upstream repository currently does not declare a software license.
